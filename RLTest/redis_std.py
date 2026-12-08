@@ -371,30 +371,34 @@ class StandardEnv(object):
             }
         return res
 
+    def _getStdioFilePath(self, role):
+        return os.path.join(self.dbDirPath or '', self._getFileName(role, '.stdio.log'))
+
+    def _startProcess(self, role, args, env, stdinPipe):
+        if self.noCatch:
+            return subprocess.Popen(args=args, env=env, cwd=self.dbDirPath, stdin=stdinPipe,
+                                    stdout=sys.stdout, stderr=sys.stderr)
+        # stdout/stderr go to a file, not a pipe: nothing reads the pipe, so a
+        # server that writes more than its capacity (e.g. on a Rust panic)
+        # blocks before it can exit.
+        if self.noLog or self.outputFilesFormat is None:
+            return subprocess.Popen(args=args, env=env, cwd=self.dbDirPath, stdin=stdinPipe,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        with open(self._getStdioFilePath(role), 'ab') as stdio:
+            return subprocess.Popen(args=args, env=env, cwd=self.dbDirPath, stdin=stdinPipe,
+                                    stdout=stdio, stderr=subprocess.STDOUT)
+
     def startEnv(self, masters = True, slaves = True):
         if self.envIsUp and self.envIsHealthy:
             return  # env is already up
-        stdoutPipe = subprocess.PIPE
-        stderrPipe = subprocess.PIPE
         stdinPipe = subprocess.PIPE
-        if self.noCatch:
-            stdoutPipe = sys.stdout
-            stderrPipe = sys.stderr
-
         if self.has_interactive_debugger:
             stdinPipe = sys.stdin
-
-        options = {
-            'stderr': stderrPipe,
-            'stdin': stdinPipe,
-            'stdout': stdoutPipe,
-        }
 
         if self.verbose:
             print(Colors.Green("Redis master command: " + ' '.join(self.masterCmdArgs)))
         if masters and self.masterProcess is None:
-            self.masterProcess = subprocess.Popen(args=self.masterCmdArgs, env=self.masterOSEnv, cwd=self.dbDirPath,
-                                                  **options)
+            self.masterProcess = self._startProcess(MASTER, self.masterCmdArgs, self.masterOSEnv, stdinPipe)
             time.sleep(self.startupGraceSecs)
             if self._isAlive(self.masterProcess):
                 con = self.getConnection()
@@ -404,8 +408,7 @@ class StandardEnv(object):
         if self.useSlaves and slaves and self.slaveProcess is None:
             if self.verbose:
                 print(Colors.Green("Redis slave command: " + ' '.join(self.slaveCmdArgs)))
-            self.slaveProcess = subprocess.Popen(args=self.slaveCmdArgs, env=self.slaveOSEnv, cwd=self.dbDirPath,
-                                                 **options)
+            self.slaveProcess = self._startProcess(SLAVE, self.slaveCmdArgs, self.slaveOSEnv, stdinPipe)
             time.sleep(self.startupGraceSecs)
             if self._isAlive(self.slaveProcess):
                 con = self.getSlaveConnection()
@@ -415,13 +418,6 @@ class StandardEnv(object):
 
         self.envIsUp = self.masterProcess is not None or self.slaveProcess is not None
         self.envIsHealthy = self.masterProcess is not None and (self.slaveProcess is not None if self.useSlaves else True)
-
-        # self.masterStdout = self.masterProcess.stdout if self.masterProcess else None
-        # self.masterStderr = self.masterProcess.stderr if self.masterProcess else None
-
-        # if self.slaveProcess is not None:
-        #     self.slaveStdout = self.slaveProcess.stdout if self.slaveProcess else None
-        #     self.slaveStderr = self.slaveProcess.stderr if self.slaveProcess else None
 
     def _isAlive(self, process):
         if not process:

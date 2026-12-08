@@ -1,9 +1,11 @@
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 from unittest import TestCase
 
-from RLTest.redis_std import StandardEnv
+from RLTest.redis_std import StandardEnv, MASTER
 from tests.unit.test_common import REDIS_BINARY, TLS_CERT, TLS_KEY, TLS_CACERT
 
 tlsCertFile = 'fake_redis.crt'
@@ -402,3 +404,19 @@ class TestStandardEnv(TestCase):
         con = std_env.getConnection()
         assert(con.execute_command("CONFIG", "GET", "cluster-node-timeout"), "60000")
         std_env.stopEnv()
+
+    def test_server_stdio_goes_to_file(self):
+        std_env = StandardEnv(redisBinaryPath=REDIS_BINARY, outputFilesFormat='%s-test', dbDirPath=self.test_dir)
+        std_env.startEnv()
+        assert std_env.masterProcess.stdout is None
+        assert std_env.masterProcess.stderr is None
+        assert os.path.exists(std_env._getStdioFilePath(MASTER))
+        std_env.stopEnv()
+
+    def test_large_server_stderr_does_not_block(self):
+        std_env = StandardEnv(redisBinaryPath=REDIS_BINARY, outputFilesFormat='%s-test', dbDirPath=self.test_dir)
+        size = 1 << 20  # far beyond any pipe's capacity
+        process = std_env._startProcess(MASTER, [sys.executable, '-c', 'import sys; sys.stderr.write("x" * %d)' % size],
+                                        None, subprocess.PIPE)
+        assert process.wait(timeout=30) == 0
+        assert os.path.getsize(std_env._getStdioFilePath(MASTER)) == size
