@@ -3,14 +3,17 @@ on:
   release:
     types: [ published ]
 
+permissions:
+  contents: read
+
 jobs:
-  pytest:
-    name: Publish to PyPi
+  build:
+    name: Build distribution
     runs-on: ubuntu-latest
-    env:
-      ACTIONS_ALLOW_UNSECURE_COMMANDS: true
     steps:
-      - uses: actions/checkout@master
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: get version from tag
         id: get_version
@@ -18,20 +21,43 @@ jobs:
           TAG: ${{ github.event.release.tag_name }}
         run: echo "VERSION=${TAG#v}" >> $GITHUB_OUTPUT
 
-      - name: Install Poetry
-        run: pipx install poetry
-
       - name: Set up Python 3.12
         uses: actions/setup-python@v5
         with:
-          python-version: 3.12
-          cache: 'poetry'
+          python-version: '3.12'
 
-      - name: Install Python dependencies
+      - name: Install Poetry
+        run: pipx install poetry
+
+      - name: Build sdist and wheel
+        env:
+          VERSION: ${{ steps.get_version.outputs.VERSION }}
         run: |
-          poetry version ${{ steps.get_version.outputs.VERSION }}
-          poetry install
+          poetry version "$VERSION"
+          poetry build
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    name: Publish to PyPI
+    needs: build
+    runs-on: ubuntu-latest
+    # Must match the trusted publisher configured for this project on PyPI:
+    # repository RedisLabsModules/RLTest, workflow publish-pypi.yml, environment pypi.
+    environment:
+      name: pypi
+      url: https://pypi.org/project/RLTest/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
 
       - name: Publish to PyPI
-        run: |
-          poetry publish -u __token__ -p ${{ secrets.PYPI_TOKEN }} --build
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
