@@ -87,20 +87,21 @@ class ClusterEnv(object):
         return ok
 
     def waitCluster(self, timeout_sec=40, verbose=True):
-        st = time.time()
+        st = time.monotonic()
         last_status_time = st
+        poll_interval = 0.01
         total_shards = len(self.shards)
 
         if verbose:
             print(Colors.Yellow('Waiting for cluster to be ready (timeout: %d seconds, %d shards)...' %
                                 (timeout_sec, total_shards)))
 
-        while st + timeout_sec > time.time():
+        while st + timeout_sec > time.monotonic():
             ok_count = self._countOk()
             slots_count = self._countAgreeSlots()
 
             if ok_count == total_shards and slots_count == total_shards:
-                elapsed = time.time() - st
+                elapsed = time.monotonic() - st
                 if verbose:
                     print(Colors.Green('Cluster is ready after %.1f seconds' % elapsed))
                 for shard in self.shards:
@@ -111,14 +112,16 @@ class ClusterEnv(object):
                 return
 
             # Print periodic status update
-            now = time.time()
+            now = time.monotonic()
             if verbose and (now - last_status_time) >= CLUSTER_STATUS_INTERVAL_SEC:
                 elapsed = now - st
                 print(Colors.Yellow('  Cluster wait: %.1fs elapsed - %d/%d shards OK, %d/%d agree on slots...' %
                                     (elapsed, ok_count, total_shards, slots_count, total_shards)))
                 last_status_time = now
 
-            time.sleep(0.1)
+            # Notice fast formation promptly, then return to the usual cadence.
+            time.sleep(min(poll_interval, max(0, st + timeout_sec - now)))
+            poll_interval = min(0.1, 2 * poll_interval)
         raise RuntimeError(
             "Cluster OK wait loop timed out after %s seconds" % timeout_sec)
 
@@ -147,18 +150,16 @@ class ClusterEnv(object):
         slots_per_node = int(16384 / len(self.shards)) + 1
         for i, shard in enumerate(self.shards):
             con = shard.getConnection()
-            for s in self.shards:
-                con.execute_command('CLUSTER', 'MEET',
-                                    '127.0.0.1', s.getMasterPort())
-
             start_slot = i * slots_per_node
-            end_slot = start_slot + slots_per_node
-            if end_slot > 16384:
-                end_slot = 16384
+            end_slot = min(start_slot + slots_per_node, 16384)
+            if start_slot >= end_slot:
+                continue
 
             try:
-                con.execute_command('CLUSTER', 'ADDSLOTS', *(str(x)
-                                    for x in range(start_slot, end_slot)))
+                if shard.redisVersion >= 70000:
+                    con.execute_command('CLUSTER', 'ADDSLOTSRANGE', start_slot, end_slot - 1)
+                else:
+                    con.execute_command('CLUSTER', 'ADDSLOTS', *range(start_slot, end_slot))
             except Exception as e:
                 print(Colors.Bred('  Error assigning slots %d-%d to shard %d: %s' %
                                   (start_slot, end_slot - 1, i + 1, str(e))))
@@ -166,6 +167,13 @@ class ClusterEnv(object):
             if self.verbose:
                 print(Colors.Yellow('  Configured shard %d/%d (slots %d-%d)' %
                                     (i + 1, total_shards, start_slot, min(end_slot - 1, 16383))))
+
+        # Let every primary advertise its slots in the first handshake.
+        for shard in self.shards:
+            con = shard.getConnection()
+            for peer in self.shards:
+                if peer is not shard:
+                    con.execute_command('CLUSTER', 'MEET', '127.0.0.1', peer.getMasterPort())
 
         self.waitCluster(timeout_sec=self.clusterStartTimeout, verbose=self.verbose)
         self.envIsUp = True

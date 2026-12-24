@@ -2,6 +2,7 @@ import os
 import shutil
 import tempfile
 from unittest import TestCase
+from unittest.mock import Mock, call, patch
 
 from RLTest.env import Defaults
 from RLTest.redis_cluster import ClusterEnv
@@ -26,11 +27,33 @@ class TestClusterEnv(TestCase):
     def test_print_env_data(self):
         pass
 
-    def test_wait_cluster(self):
-        pass
+    @patch('RLTest.redis_cluster.time.sleep')
+    def test_wait_cluster(self, sleep):
+        env = ClusterEnv(shardsCount=0, **Defaults().getKwargs())
+        env.shards = [Mock(), Mock()]
+        env._countOk = Mock(side_effect=[1, 2, 2])
+        env._countAgreeSlots = Mock(side_effect=[2, 1, 2])
+        env.waitCluster(verbose=False)
+        self.assertEqual(sleep.call_args_list, [call(0.01), call(0.02)])
+        for shard in env.shards:
+            shard.getConnection().execute_command.assert_called_once_with('SEARCH.CLUSTERREFRESH')
 
     def test_start_env(self):
-        pass
+        env = ClusterEnv(shardsCount=0, **Defaults().getKwargs())
+        env.shards = [Mock(redisVersion=70000), Mock(redisVersion=60200)]
+        commands = Mock()
+        for i, shard in enumerate(env.shards):
+            shard.getMasterPort.return_value = 7000 + i
+            shard.getConnection.return_value.execute_command = commands
+        env.waitCluster = Mock()
+        env.startEnv()
+        self.assertEqual(commands.call_args_list, [
+            call('CLUSTER', 'ADDSLOTSRANGE', 0, 8192),
+            call('CLUSTER', 'ADDSLOTS', *range(8193, 16384)),
+            call('CLUSTER', 'MEET', '127.0.0.1', 7001),
+            call('CLUSTER', 'MEET', '127.0.0.1', 7000),
+        ])
+        env.waitCluster.assert_called_once()
 
     def test_stop_env(self):
         pass

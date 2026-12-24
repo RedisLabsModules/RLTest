@@ -2,6 +2,7 @@ import os
 import shutil
 import tempfile
 from unittest import TestCase
+from unittest.mock import patch
 
 from RLTest.redis_std import StandardEnv
 from tests.unit.test_common import REDIS_BINARY, TLS_CERT, TLS_KEY, TLS_CACERT
@@ -82,6 +83,16 @@ class TestStandardEnv(TestCase):
     def test_has_interactive_debugger(self):
         std_env = StandardEnv(redisBinaryPath=REDIS_BINARY, outputFilesFormat='%s-test')
         assert std_env.has_interactive_debugger == None
+
+    @patch('RLTest.redis_std.subprocess.run')
+    def test_version_shared_by_master_and_slave(self, run):
+        run.return_value.returncode = 0
+        run.return_value.stdout = b'Redis server v=7.2.1 sha=00000000:0'
+        env = StandardEnv(redisBinaryPath=REDIS_BINARY, outputFilesFormat='%s-test',
+                          useSlaves=True, enableDebugCommand=True)
+        run.assert_called_once()
+        self.assertIn('--enable-debug-command', env.masterCmdArgs)
+        self.assertIn('--enable-debug-command', env.slaveCmdArgs)
 
     def test_create_cmd_args_default(self):
         std_env = StandardEnv(redisBinaryPath=REDIS_BINARY, outputFilesFormat='%s-test')

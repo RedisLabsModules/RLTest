@@ -131,6 +131,7 @@ class StandardEnv(object):
             else:
                 self.environ['LD_LIBRARY_PATH'] = self.libPath
 
+        self.redisVersion = self._getRedisVersion()
         self.masterCmdArgs = self.createCmdArgs(MASTER)
         self.masterOSEnv = self.createCmdOSEnv(MASTER)
         if self.useSlaves:
@@ -171,19 +172,11 @@ class StandardEnv(object):
         return self.debugger and self.debugger.is_interactive
 
     def _getRedisVersion(self):
-        options = {
-            'stderr': subprocess.PIPE,
-            'stdin': subprocess.PIPE,
-            'stdout': subprocess.PIPE,
-        }
-        p = subprocess.Popen(args=[self.redisBinaryPath, '--version'], **options)
-        while p.poll() is None:
-            time.sleep(0.1)
-        exit_code = p.poll()
-        if exit_code != 0:
+        result = subprocess.run([self.redisBinaryPath, '--version'],
+                                stdin=subprocess.DEVNULL, capture_output=True)
+        if result.returncode != 0:
             raise Exception('Could not extract Redis version')
-        out, err = p.communicate()
-        out = out.decode('utf-8')
+        out = result.stdout.decode('utf-8')
         v = out[out.find("v=") + 2:out.find("sha=") - 1].split('.')
         return int(v[0]) * 10000 + int(v[1]) * 100 + int(v[2])
 
@@ -260,7 +253,7 @@ class StandardEnv(object):
 
             cmdArgs += ['--tls-replication', 'yes']
 
-        if self._getRedisVersion() > 70000:
+        if self.redisVersion > 70000:
             if self.enableDebugCommand:
                 cmdArgs += ['--enable-debug-command', 'yes']
             if self.enableProtectedConfigs:
